@@ -18,6 +18,7 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ShortcutManager;
@@ -74,6 +75,7 @@ import static de.blinkt.openvpn.core.ConnectionStatus.LEVEL_WAITING_FOR_USER_INP
 import static de.blinkt.openvpn.core.NetworkSpace.IpAddress;
 
 public class OpenVPNService extends VpnService implements StateListener, Callback, ByteCountListener, IOpenVPNServiceInternal {
+    private static final String TAG = "OpenVPNService";
 
     private String byteIn, byteOut;
     private String duration;
@@ -540,7 +542,7 @@ public class OpenVPNService extends VpnService implements StateListener, Callbac
             return false;
     }
 
-    @Override
+
  @Override
 public int onStartCommand(Intent intent, int flags, int startId) {
 
@@ -582,6 +584,48 @@ public int onStartCommand(Intent intent, int flags, int startId) {
             }
         }
         
+        return START_STICKY;
+    }
+
+    // ✅ NEW HANDLE UPDATE_TIMER INTENT
+    if (intent != null && "UPDATE_TIMER".equals(intent.getAction())) {
+        Log.d(TAG, "🔄 ========== RECEIVED UPDATE_TIMER INTENT ==========");
+        
+        int durationSeconds = intent.getIntExtra("duration_seconds", -1);
+        boolean isProUser = intent.getBooleanExtra("is_pro_user", false);
+        
+        Log.d(TAG, "📥 Intent extras: duration_seconds=" + durationSeconds + ", is_pro_user=" + isProUser);
+        
+        if (durationSeconds > 0 || isProUser) {
+            SharedPreferences prefs = getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE);
+            SharedPreferences.Editor editor = prefs.edit();
+            
+            if (isProUser) {
+                editor.putInt(KEY_ALLOWED_DURATION, -1);
+                editor.putBoolean(KEY_IS_PRO_USER, true);
+                Log.d(TAG, "📊 Updated to pro status - unlimited time");
+            } else {
+                editor.putInt(KEY_ALLOWED_DURATION, durationSeconds);
+                // ⚠️ NOTE: Reset start time to NOW since we added more time
+                editor.putLong(KEY_CONNECTION_START_TIME, System.currentTimeMillis());
+                editor.putBoolean(KEY_IS_PRO_USER, false);
+                Log.d(TAG, "📊 Updated duration: " + durationSeconds + " seconds, Reset start time: " + System.currentTimeMillis());
+            }
+            editor.apply();
+            
+            // Check if VPN is connected
+            String currentStatus = OpenVPNService.getStatus();
+            Log.d(TAG, "🛰️ Current VPN status: " + currentStatus);
+            
+            if (currentStatus != null && currentStatus.equals("connected")) {
+                Log.d(TAG, "📊 VPN connected, starting/restarting monitoring with new time");
+                startTimerMonitoring();
+            } else {
+                Log.d(TAG, "📊 VPN not connected yet, timer prefs updated.");
+            }
+        }
+        
+        // ⚠️ CRITICAL: Return here to prevent fall-through to startOpenVPN restart logic
         return START_STICKY;
     }
 
@@ -944,9 +988,8 @@ public int onStartCommand(Intent intent, int flags, int startId) {
             }
             
             // Update status
-            updateStage("disconnected");
-            VpnStatus.updateStateString("NOPROCESS", "VPN disconnected due to time limit", 
-                R.string.state_noprocess, ConnectionStatus.LEVEL_NOTCONNECTED);
+            VpnStatus.updateStateString("DISCONNECTED", "VPN disconnected due to time limit", 
+                R.string.state_disconnected, ConnectionStatus.LEVEL_NOTCONNECTED);
 
         } catch (Exception e) {
             Log.e(TAG, "Error disconnecting VPN: " + e.getMessage(), e);
